@@ -56,6 +56,7 @@
       reader.onload = function(event){
         Tesseract.recognize( event.target.result, 'eng+chi_sim', { logger: m => console.log(m) }
         ).then(({ data: { text } }) => {
+          alert('【调试信息】OCR识别出的全部文字如下：\n\n' + text);
           const extractValue = (pattern) => { const match = text.replace(/,/g, '.').match(pattern); return match ? match[1] : null; };
          const patterns = {
             temp: /温度[^\d\n]*(\d+\.?\d*)/,
