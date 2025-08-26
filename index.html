@@ -58,12 +58,12 @@
         ).then(({ data: { text } }) => {
           alert('【调试信息】OCR识别出的全部文字如下：\n\n' + text);
           const extractValue = (pattern) => { const match = text.replace(/,/g, '.').match(pattern); return match ? match[1] : null; };
-         const patterns = {
-            temp: /温度[^\d\n]*(\d+\.?\d*)/,
-            rh: /相对湿度[^\d\n]*(\d+\.?\d*)/,
-            ah: /绝对湿度[^\d\n]*(\d+\.?\d*)/,
-            dewPoint: /露点温度[^\d\n]*(\d+\.?\d*)/,
-            vpd: /(?:饱和水汽压差|VPD)[^\d\n]*(\d+\.?\d*)/
+        const patterns = {
+            temp:     /温\s*度[^\d]*?(\d+\.?\d*)/,
+            rh:       /相\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
+            ah:       /绝\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
+            dewPoint: /露\s*点\s*温\s*度[^\d]*?(\d+\.?\d*)/,
+            vpd:      /(?:饱\s*和\s*水\s*汽\s*压\s*差|VPD)[^\d]*?(\d+\.?\d*)/
           };
           const values = {
             temp: extractValue(patterns.temp), rh: extractValue(patterns.rh), ah: extractValue(patterns.ah),
