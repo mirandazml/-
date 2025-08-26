@@ -47,7 +47,7 @@
   </div>
 
   <script>
-                 document.getElementById('upload').addEventListener('change', function(e){
+                    document.getElementById('upload').addEventListener('change', function(e){
       if(e.target.files.length === 0) return;
       const file = e.target.files[0];
       const reader = new FileReader();
@@ -57,24 +57,25 @@
         Tesseract.recognize( event.target.result, 'eng+chi_sim', { logger: m => console.log(m) }
         ).then(({ data: { text } }) => {
 
-          // --- 决定版 V2：净化顺序提取逻辑 ---
+          // --- 决定版 V3：带终极调试的净化顺序提取逻辑 ---
           const fieldOrder = ['temp', 'rh', 'ah', 'dewPoint', 'vpd'];
           
           // 1. 从整个文本中找出所有看起来像数字的字符串
           const numberPattern = /\d+\.?\d*/g;
           const allNumbers = text.match(numberPattern) || [];
 
-          // 2. **关键步骤**：过滤掉可能是OCR噪音的数字
-          //    (规则：保留带小数点的，或者长度大于1的数字，过滤掉独立的单个数字)
+          // 2. **更强的净化规则**：
+          //    - 保留所有带小数点的数字 (e.g., "24.6")
+          //    - 保留所有两位及以上的整数 (e.g., "56")
+          //    - 过滤掉所有独立的单个数字 (e.g., "0", "8")，因为它们极有可能是图标识别错误
           const cleanNumbers = allNumbers.filter(num => num.includes('.') || num.length > 1);
 
           const values = {};
           let allFound = false;
 
-          // 3. 检查净化后的数字数量是否足够 (至少5个)
-          if (cleanNumbers.length >= 5) {
+          // 3. 检查净化后的数字数量是否正好是5个
+          if (cleanNumbers.length === 5) {
               allFound = true;
-              // 4. 按顺序将干净的数字赋值给对应的字段
               for (let i = 0; i < fieldOrder.length; i++) {
                   values[fieldOrder[i]] = cleanNumbers[i];
               }
@@ -84,8 +85,15 @@
             Object.keys(values).forEach(id => document.getElementById(id).value = values[id]);
             calcAT();
           } else {
-            console.error("未能提取所有值，净化后的结果:", cleanNumbers);
-            alert(`图片识别失败！\n\n未能从文本中提取出5个有效的数值。\n净化后找到 ${cleanNumbers.length} 个: [${cleanNumbers.join(', ')}]\n\nOCR识别原文:\n${text}`);
+            // **关键的终极调试弹窗**
+            alert(
+              `图片识别失败！未能精确定位5个有效数值。\n\n` +
+              `【请复制以下所有信息给我】\n\n` +
+              `1. 原始识别数字: [${allNumbers.join(', ')}]\n` +
+              `2. 净化后数字: [${cleanNumbers.join(', ')}]\n` +
+              `   (程序期望这里有5个数字)\n\n` +
+              `3. OCR识别原文:\n${text}`
+            );
             calcAT();
           }
         }).catch(err => { console.error(err); alert('OCR识别引擎出错。'); calcAT(); });
@@ -203,7 +211,7 @@
       const AT_silent = baseAT_C - wind_cool_silent;
       const AT_auto = baseAT_C - wind_cool_auto;
       const s = judge(AT_silent, RH, Td_C, VPD);
-      const a = judge(AT_auto, RH, Td_C, VPD);
+      const a = judge(AT_auto, RH, T_C, VPD);
       document.getElementById('resultSilent').innerText = `静音: ${AT_silent.toFixed(1)}℃`;
       document.getElementById('comfortSilent').innerText = s.text; document.getElementById('comfortSilent').style.color = s.color;
       document.getElementById('sleepSilent').innerText = s.sleep;
