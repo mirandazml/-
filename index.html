@@ -47,7 +47,7 @@
   </div>
 
   <script>
-    document.getElementById('upload').addEventListener('change', function(e){
+        document.getElementById('upload').addEventListener('change', function(e){
       if(e.target.files.length === 0) return;
       const file = e.target.files[0];
       const reader = new FileReader();
@@ -56,25 +56,30 @@
       reader.onload = function(event){
         Tesseract.recognize( event.target.result, 'eng+chi_sim', { logger: m => console.log(m) }
         ).then(({ data: { text } }) => {
-          alert('【调试信息】OCR识别出的全部文字如下：\n\n' + text);
-          const extractValue = (pattern) => { const match = text.replace(/,/g, '.').match(pattern); return match ? match[1] : null; };
-        const patterns = {
+          // --- 这是最终的、容错性最强的匹配规则 ---
+          const patterns = {
             temp:     /温\s*度[^\d]*?(\d+\.?\d*)/,
             rh:       /相\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
             ah:       /绝\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
             dewPoint: /露\s*点\s*温\s*度[^\d]*?(\d+\.?\d*)/,
             vpd:      /(?:饱\s*和\s*水\s*汽\s*压\s*差|VPD)[^\d]*?(\d+\.?\d*)/
           };
+          
+          const extractValue = (pattern) => { const match = text.replace(/,/g, '.').match(pattern); return match ? match[1] : null; };
+
           const values = {
             temp: extractValue(patterns.temp), rh: extractValue(patterns.rh), ah: extractValue(patterns.ah),
             dewPoint: extractValue(patterns.dewPoint), vpd: extractValue(patterns.vpd)
           };
+
           if (Object.values(values).every(v => v !== null)) {
             Object.keys(values).forEach(id => document.getElementById(id).value = values[id]);
             calcAT();
           } else {
             console.error("未能提取所有值，提取结果:", values);
-            alert('图片识别失败！未能匹配所有五个项目。');
+            // 这里可以给用户更详细的提示
+            const missing = Object.keys(values).filter(k => values[k] === null).join(', ');
+            alert(`图片识别失败！未能匹配所有项目。\n\n失败项: ${missing}\n\nOCR识别原文:\n${text}\n\n提示：请尝试使用更清晰、对比度更高的图片。`);
             calcAT();
           }
         }).catch(err => { console.error(err); alert('OCR识别引擎出错。'); calcAT(); });
