@@ -47,7 +47,7 @@
   </div>
 
   <script>
-                    document.getElementById('upload').addEventListener('change', function(e){
+                      document.getElementById('upload').addEventListener('change', function(e){
       if(e.target.files.length === 0) return;
       const file = e.target.files[0];
       const reader = new FileReader();
@@ -56,44 +56,24 @@
       reader.onload = function(event){
         Tesseract.recognize( event.target.result, 'eng+chi_sim', { logger: m => console.log(m) }
         ).then(({ data: { text } }) => {
-
-          // --- 决定版 V3：带终极调试的净化顺序提取逻辑 ---
           const fieldOrder = ['temp', 'rh', 'ah', 'dewPoint', 'vpd'];
-          
-          // 1. 从整个文本中找出所有看起来像数字的字符串
           const numberPattern = /\d+\.?\d*/g;
           const allNumbers = text.match(numberPattern) || [];
-
-          // 2. **更强的净化规则**：
-          //    - 保留所有带小数点的数字 (e.g., "24.6")
-          //    - 保留所有两位及以上的整数 (e.g., "56")
-          //    - 过滤掉所有独立的单个数字 (e.g., "0", "8")，因为它们极有可能是图标识别错误
           const cleanNumbers = allNumbers.filter(num => num.includes('.') || num.length > 1);
-
           const values = {};
           let allFound = false;
-
-          // 3. 检查净化后的数字数量是否正好是5个
-          if (cleanNumbers.length === 5) {
+          if (cleanNumbers.length >= 5) {
               allFound = true;
               for (let i = 0; i < fieldOrder.length; i++) {
                   values[fieldOrder[i]] = cleanNumbers[i];
               }
           }
-
           if (allFound) {
             Object.keys(values).forEach(id => document.getElementById(id).value = values[id]);
             calcAT();
           } else {
-            // **关键的终极调试弹窗**
-            alert(
-              `图片识别失败！未能精确定位5个有效数值。\n\n` +
-              `【请复制以下所有信息给我】\n\n` +
-              `1. 原始识别数字: [${allNumbers.join(', ')}]\n` +
-              `2. 净化后数字: [${cleanNumbers.join(', ')}]\n` +
-              `   (程序期望这里有5个数字)\n\n` +
-              `3. OCR识别原文:\n${text}`
-            );
+            console.error("未能提取所有值，净化后的结果:", cleanNumbers);
+            alert(`图片识别失败！\n\n未能从文本中提取出5个有效的数值。\n净化后找到 ${cleanNumbers.length} 个: [${cleanNumbers.join(', ')}]\n\nOCR识别原文:\n${text}`);
             calcAT();
           }
         }).catch(err => { console.error(err); alert('OCR识别引擎出错。'); calcAT(); });
@@ -104,9 +84,11 @@
     ['temp','rh','ah','dewPoint','vpd'].forEach(id => {
       document.getElementById(id).addEventListener('input', calcAT);
     });
-    
-    // --- 后续的舒适度判断和计算函数保持不变 (无需修改) ---
-    const getATScore = (at) => {
+
+    // --- 科学模型升级区 ---
+
+    // 模型1: 体感温度指数 (Thermal Sensation)
+    const getThermalSensation = (at) => {
         if (at >= 24.0 && at <= 25.5) return { score: 2, text: '体感温和' };
         if (at >= 22.5 && at <= 27.0) return { score: 1, text: '体感舒适' };
         if (at >= 21.0 && at < 22.5) return { score: -1, text: '体感偏凉' };
@@ -114,51 +96,118 @@
         if (at < 21.0) return { score: -2, text: '体感过冷' };
         return { score: -2, text: '体感过热' };
     };
-    const getDrynessScore = (rh, td, vpd) => {
-        if (rh < 35 || td < 10 || vpd > 1.8) return { score: -2, text: '非常干燥' };
-        if (rh < 45 || td < 12 || vpd > 1.6) return { score: -1, text: '有些干' };
-        return { score: 2, text: ''};
+
+    // 模型2: 湿度体感指数 (Humidity Sensation)
+    const getHumiditySensation = (td, rh) => {
+        if (td > 20) return { score: -2, text: '体感压抑' };
+        if (td > 18) return { score: -1, text: '体感粘腻' };
+        if (td >= 13 && td <= 18) return { score: 2, text: '湿度完美' };
+        if (td >= 10 && td < 13) return { score: 1, text: '体感清爽' };
+        if (td < 10 && rh < 40) return { score: -2, text: '体感干裂' };
+        return { score: -1, text: '体感偏干' };
     };
-    const getMugginessScore = (rh, td, vpd) => {
-        if (rh > 70 || td > 20 || vpd < 0.6) return { score: -2, text: '非常闷热' };
-        if (rh > 60 || td > 18 || vpd < 0.8) return { score: -1, text: '有些闷' };
-        return { score: 2, text: ''};
+
+    // 模型3: 呼吸舒适指数 (Breathing Comfort)
+    const getBreathingComfort = (ah, rh) => {
+        if (ah < 5 || rh < 30) return { score: -2, text: '空气严重干燥，刺激呼吸道' };
+        if (ah > 18 || rh > 70) return { score: -2, text: '空气过度湿润，可能滋生霉菌' };
+        if ((ah >= 5 && ah < 7) || (rh >= 30 && rh < 40)) return { score: -1, text: '空气偏干' };
+        if (ah >= 7 && ah <= 18 && rh >= 40 && rh <= 70) return { score: 2, text: '呼吸舒适' };
+        return { score: 1, text: '呼吸感觉良好' };
     };
-    function judge(AT, RH, Td, VPD) {
-        const atResult = getATScore(AT);
-        const drynessResult = getDrynessScore(RH, Td, VPD);
-        const mugginessResult = getMugginessScore(RH, Td, VPD);
-        const worstScore = Math.min(atResult.score, drynessResult.score, mugginessResult.score);
-        let humidityText = drynessResult.score < 2 ? drynessResult.text : mugginessResult.text;
-        let finalText = atResult.text;
-        if (atResult.score === 2 && drynessResult.score === 2 && mugginessResult.score === 2) {
-            finalText = '黄金范围 😄 温湿度完美';
-        } else if (humidityText) {
-            finalText += (atResult.score > 0) ? ` 🙂 但${humidityText}` : ` 😟 且${humidityText}`;
-        }
-        let finalColor = '#4caf50', sleepSuggestion = '睡觉: 薄棉长袖/包屁衣';
-        switch (worstScore) {
-          case 1: finalColor = '#8bc34a'; sleepSuggestion = (AT > 25.5) ? '睡觉: 短袖/薄款包屁衣' : '睡觉: 长袖+包屁衣'; break;
-          case -1:
-            finalColor = '#ffc107';
-            if (atResult.score === -1) sleepSuggestion = atResult.text.includes('凉') ? '睡觉: 长袖+薄盖毯' : '睡觉: 短袖+薄睡袋';
-            else if (drynessResult.score === -1) sleepSuggestion = '睡觉: 盖好并开启加湿器';
-            else sleepSuggestion = '睡觉: 开空调除湿/通风';
-            break;
-          case -2:
-            finalColor = '#f44336';
-            if (atResult.score === -2) {
-                finalText += atResult.text.includes('冷') ? ' 🥶 务必保暖' : ' 🥵🥵 必须降温';
-                sleepSuggestion = atResult.text.includes('冷') ? '睡觉: 长袖+睡袋/盖毯' : '睡觉: 背心/尿不湿';
-            } else if (drynessResult.score === -2) {
-                finalText += ' 🏜️ 严重干燥'; sleepSuggestion = '睡觉: 立即加湿！';
+
+    // 模型4: 皮肤健康风险指数 (Skin Health Risk)
+    const getSkinHealthRisk = (t, vpd) => {
+        if (t > 26 && vpd < 0.8) return { risk: '痱子高风险', text: '环境高温低风，汗液无法蒸发，极易堵塞汗腺引发痱子。', color: '#f44336' };
+        if (t < 22 && vpd > 1.6) return { risk: '湿疹加重风险', text: '环境低温高“燥”，皮肤水分被快速“吸走”，可能诱发或加重湿疹。', color: '#ffc107' };
+        return { risk: 'none' };
+    };
+
+    /**
+     * 核心决策引擎：结合四大模型进行综合评估
+     * @param {number} AT - 体感温度
+     * @param {number} T - 实际温度
+     * @param {number} RH - 相对湿度
+     * @param {number} AH - 绝对湿度
+     * @param {number} Td - 露点温度
+     * @param {number} VPD - 饱和水汽压差
+     * @returns {object} - { text, sleep, color }
+     */
+    function judge(AT, T, RH, AH, Td, VPD) {
+        const thermal = getThermalSensation(AT);
+        const humidity = getHumiditySensation(Td, RH);
+        const breathing = getBreathingComfort(AH, RH);
+        const skin = getSkinHealthRisk(T, VPD);
+
+        const worstScore = Math.min(thermal.score, humidity.score, breathing.score);
+
+        let finalText = '';
+        let sleepSuggestion = '';
+        let finalColor = '#4caf50'; // 默认绿色
+
+        // 优先处理最紧急的皮肤健康风险
+        if (skin.risk !== 'none') {
+            finalText = `🥵 **警惕：${skin.risk}！** ${skin.text}`;
+            finalColor = skin.color;
+            if (skin.risk.includes('痱子')) {
+                sleepSuggestion = '环境调控：立即开启空调“除湿”模式！';
             } else {
-                finalText += ' ♨️ 严重闷热'; sleepSuggestion = '睡觉: 立即除湿降温！';
+                sleepSuggestion = '环境调控：立即开启“加湿器”，目标湿度50%以上！';
             }
-            break;
+
+        } else if (worstScore === 2) {
+            finalText = '✅ **黄金体感**：温湿度完美，对呼吸和皮肤都非常友好。';
+            finalColor = '#4caf50';
+            sleepSuggestion = '睡眠建议：按标准穿着即可，如纯棉长袖包屁衣。';
+
+        } else {
+            // 根据最差项来构建综合描述
+            finalText = `🟡 **综合评估：${thermal.text}**`;
+            if (humidity.score < 2) finalText += `，并且**${humidity.text}**`;
+            if (breathing.score < 1) finalText += `，${breathing.text}。`;
+
+            // 根据最差项决定颜色和建议
+            switch (worstScore) {
+                case 1:
+                    finalColor = '#8bc34a'; // 舒适范围的浅绿
+                    sleepSuggestion = '睡眠建议：穿着标准，可根据宝宝情况微调。';
+                    break;
+                case -1:
+                    finalColor = '#ffc107'; // 警告黄
+                    if (thermal.score === -1) {
+                        sleepSuggestion = thermal.text.includes('凉') ? '睡眠建议：加一层薄盖毯或穿小马甲。' : '睡眠建议：换成更薄的睡衣。';
+                    } else if (humidity.score === -1) {
+                        sleepSuggestion = '环境调控：注意通风，保持空气流通。';
+                    } else {
+                         sleepSuggestion = '环境调控：开启加湿器或在房间放一盆水。';
+                    }
+                    break;
+                case -2:
+                    finalColor = '#f44336'; // 风险红
+                    if (thermal.score === -2) {
+                        finalText = `🥶 **体感警报：${thermal.text}！** 必须立即采取措施。`;
+                        sleepSuggestion = thermal.text.includes('冷') ? '安全措施：立即增加厚睡袋或盖毯，谨防失温！' : '安全措施：必须开空调降温，谨防中暑！';
+                    } else if (humidity.score === -2) {
+                        finalText = `♨️ **体感警报：环境${humidity.text}！** 宝宝会非常难受。`;
+                        sleepSuggestion = humidity.text.includes('压抑') ? '环境调控：立即开启空调除湿！' : '环境调控：立即开启加湿器！';
+                    } else { // 呼吸风险
+                        finalText = `👃 **呼吸警报：** ${breathing.text}`;
+                        sleepSuggestion = breathing.text.includes('干燥') ? '环境调控：立即开启加湿器！' : '环境调控：开空调除湿并加强通风！';
+                    }
+                    break;
+            }
         }
+        
+        // 增加通用安全提醒
+        if (AT > 28) {
+             finalText += ' **安全警告：过热是SIDS风险因素之一，切勿过度包裹！**';
+        }
+
         return { text: finalText, sleep: sleepSuggestion, color: finalColor };
     }
+
+    // --- 主计算函数 (calcAT) ---
+    // (此函数结构不变，仅更新对judge的调用)
     function calcAT() {
       const T_C = parseFloat(document.getElementById('temp').value);
       const RH = parseFloat(document.getElementById('rh').value);
@@ -176,6 +225,7 @@
         });
         return;
       }
+      
       function calculateApparentTemp(T_C, RH) {
           const T_F = T_C * 1.8 + 32;
           const comfortableModel = () => {
@@ -204,21 +254,26 @@
               return val1 * (1 - weight) + val2 * weight;
           }
       }
+
       const baseAT_C = calculateApparentTemp(T_C, RH);
       const tempDifference = baseAT_C - T_C;
       const wind_cool_silent = 0.1 + tempDifference * 0.1;
       const wind_cool_auto = 0.2 + tempDifference * 0.2;
       const AT_silent = baseAT_C - wind_cool_silent;
       const AT_auto = baseAT_C - wind_cool_auto;
-      const s = judge(AT_silent, RH, Td_C, VPD);
-      const a = judge(AT_auto, RH, T_C, VPD);
+      
+      // **重要：更新对judge函数的调用，传入所有需要的参数**
+      const s = judge(AT_silent, T_C, RH, AH, Td_C, VPD);
+      const a = judge(AT_auto, T_C, RH, AH, Td_C, VPD);
+
       document.getElementById('resultSilent').innerText = `静音: ${AT_silent.toFixed(1)}℃`;
-      document.getElementById('comfortSilent').innerText = s.text; document.getElementById('comfortSilent').style.color = s.color;
+      document.getElementById('comfortSilent').innerHTML = s.text; document.getElementById('comfortSilent').style.color = s.color;
       document.getElementById('sleepSilent').innerText = s.sleep;
       document.getElementById('resultAuto').innerText = `自动: ${AT_auto.toFixed(1)}℃`;
-      document.getElementById('comfortAuto').innerText = a.text; document.getElementById('comfortAuto').style.color = a.color;
+      document.getElementById('comfortAuto').innerHTML = a.text; document.getElementById('comfortAuto').style.color = a.color;
       document.getElementById('sleepAuto').innerText = a.sleep;
     }
+
     document.addEventListener('DOMContentLoaded', calcAT);
   </script>
 </body>
