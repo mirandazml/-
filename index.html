@@ -47,7 +47,7 @@
   </div>
 
   <script>
-        document.getElementById('upload').addEventListener('change', function(e){
+           document.getElementById('upload').addEventListener('change', function(e){
       if(e.target.files.length === 0) return;
       const file = e.target.files[0];
       const reader = new FileReader();
@@ -56,30 +56,69 @@
       reader.onload = function(event){
         Tesseract.recognize( event.target.result, 'eng+chi_sim', { logger: m => console.log(m) }
         ).then(({ data: { text } }) => {
-          // --- 这是最终的、容错性最强的匹配规则 ---
-          const patterns = {
-            temp:     /温\s*度[^\d]*?(\d+\.?\d*)/,
-            rh:       /相\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
-            ah:       /绝\s*对\s*湿\s*度[^\d]*?(\d+\.?\d*)/,
-            dewPoint: /露\s*点\s*温\s*度[^\d]*?(\d+\.?\d*)/,
-            vpd:      /(?:饱\s*和\s*水\s*汽\s*压\s*差|VPD)[^\d]*?(\d+\.?\d*)/
-          };
+
+          // --- 全新的、最可靠的“文本切片”提取逻辑 ---
+          function extractValuesFromText(ocrText) {
+            // 1. 预处理文本：移除所有空格和逗号，让关键词匹配更稳定
+            const cleanText = ocrText.replace(/[\s,]/g, '');
+
+            const finalValues = {};
+            const numberPattern = /(\d+\.?\d*)/;
+
+            // 2. 定义所有可能的关键词和它们的对应ID
+            const labels = [
+              { id: 'temp', keywords: ['温度'] },
+              { id: 'rh', keywords: ['相对湿度'] },
+              { id: 'ah', keywords: ['绝对湿度'] },
+              { id: 'dewPoint', keywords: ['露点温度'] },
+              { id: 'vpd', keywords: ['饱和水汽压差', 'VPD'] }
+            ];
+
+            // 3. 找到每个关键词在文本中的位置
+            const positions = labels.map(labelInfo => {
+              let bestIndex = -1;
+              for (const keyword of labelInfo.keywords) {
+                const index = cleanText.indexOf(keyword);
+                if (index !== -1) {
+                  bestIndex = index;
+                  break;
+                }
+              }
+              return { id: labelInfo.id, index: bestIndex };
+            })
+            .filter(p => p.index !== -1) // 过滤掉没找到的关键词
+            .sort((a, b) => a.index - b.index); // 按出现的先后顺序排序
+
+            // 4. 根据关键词位置，将文本切片，并从每个切片中提取唯一的数字
+            for (let i = 0; i < positions.length; i++) {
+              const currentPos = positions[i];
+              const nextPos = positions[i + 1];
+
+              const startIndex = currentPos.index;
+              const endIndex = nextPos ? nextPos.index : cleanText.length; // 切到下一个关键词之前，或者到文本末尾
+
+              const textSlice = cleanText.substring(startIndex, endIndex);
+              
+              const match = textSlice.match(numberPattern);
+              if (match) {
+                finalValues[currentPos.id] = match[1];
+              }
+            }
+            return finalValues;
+          }
+
+          const values = extractValuesFromText(text);
           
-          const extractValue = (pattern) => { const match = text.replace(/,/g, '.').match(pattern); return match ? match[1] : null; };
+          // 检查是否所有五个值都成功提取
+          const allFound = ['temp', 'rh', 'ah', 'dewPoint', 'vpd'].every(key => values[key]);
 
-          const values = {
-            temp: extractValue(patterns.temp), rh: extractValue(patterns.rh), ah: extractValue(patterns.ah),
-            dewPoint: extractValue(patterns.dewPoint), vpd: extractValue(patterns.vpd)
-          };
-
-          if (Object.values(values).every(v => v !== null)) {
+          if (allFound) {
             Object.keys(values).forEach(id => document.getElementById(id).value = values[id]);
             calcAT();
           } else {
             console.error("未能提取所有值，提取结果:", values);
-            // 这里可以给用户更详细的提示
-            const missing = Object.keys(values).filter(k => values[k] === null).join(', ');
-            alert(`图片识别失败！未能匹配所有项目。\n\n失败项: ${missing}\n\nOCR识别原文:\n${text}\n\n提示：请尝试使用更清晰、对比度更高的图片。`);
+            const missing = ['temp', 'rh', 'ah', 'dewPoint', 'vpd'].filter(k => !values[k]).join(', ');
+            alert(`图片识别失败！\n\n成功项: ${Object.keys(values).join(', ')}\n失败项: ${missing}\n\nOCR识别原文:\n${text}\n\n提示：如果某个数值被OCR错误识别为字母（例如54%识别为D4%），它依然会失败。请尝试更清晰的图片。`);
             calcAT();
           }
         }).catch(err => { console.error(err); alert('OCR识别引擎出错。'); calcAT(); });
@@ -91,7 +130,7 @@
       document.getElementById(id).addEventListener('input', calcAT);
     });
     
-    // 舒适度判断函数 (保持不变)
+    // --- 后续的舒适度判断和计算函数保持不变 ---
     const getATScore = (at) => {
         if (at >= 24.0 && at <= 25.5) return { score: 2, text: '体感温和' };
         if (at >= 22.5 && at <= 27.0) return { score: 1, text: '体感舒适' };
@@ -145,8 +184,6 @@
         }
         return { text: finalText, sleep: sleepSuggestion, color: finalColor };
     }
-
-    // --- 核心修改区域：采用全温区混合模型 ---
     function calcAT() {
       const T_C = parseFloat(document.getElementById('temp').value);
       const RH = parseFloat(document.getElementById('rh').value);
@@ -164,25 +201,13 @@
         });
         return;
       }
-      
-      /**
-       * 全温区混合体感温度模型
-       * @param {number} T_C 摄氏温度
-       * @param {number} RH 相对湿度 (%)
-       * @returns {number} 基础体感温度 (摄氏度)
-       */
       function calculateApparentTemp(T_C, RH) {
           const T_F = T_C * 1.8 + 32;
-
-          // 模型1: 舒适/微凉区 (T < 25°C) - 基于水汽压的温和体感模型
           const comfortableModel = () => {
               const e = (RH / 100) * 6.105 * Math.exp((17.27 * T_C) / (237.7 + T_C));
               const at = T_C + 0.348 * e - 4.25;
-              // 保证体感不低于实际温度
               return Math.max(at, T_C);
           };
-
-          // 模型2: 炎热区 (T > 27°C) - NOAA热指数模型
           const heatIndexModel = () => {
               let hi_F = -42.379 + 2.04901523*T_F + 10.14333127*RH - 0.22475541*T_F*RH - 6.83783e-3*T_F*T_F - 5.481717e-2*RH*RH + 1.22874e-3*T_F*T_F*RH + 8.5282e-4*T_F*RH*RH - 1.99e-6*T_F*T_F*RH*RH;
               if (RH < 13 && T_F >= 80 && T_F <= 112) {
@@ -195,42 +220,30 @@
               const hi_C = (hi_F - 32) / 1.8;
               return Math.max(hi_C, T_C);
           };
-          
-          if (T_C < 25) {
-              return comfortableModel();
-          } else if (T_C > 27) {
-              return heatIndexModel();
-          } else {
-              // 过渡区 (25°C <= T <= 27°C): 平滑地从模型1过渡到模型2
-              const weight = (T_C - 25) / 2; // 权重从0变化到1
+          if (T_C < 25) { return comfortableModel(); } 
+          else if (T_C > 27) { return heatIndexModel(); }
+          else {
+              const weight = (T_C - 25) / 2;
               const val1 = comfortableModel();
               const val2 = heatIndexModel();
               return val1 * (1 - weight) + val2 * weight;
           }
       }
-
       const baseAT_C = calculateApparentTemp(T_C, RH);
-      
-      // 风冷效应：风的降温效果与基础体感和实际温度的差值成比例
       const tempDifference = baseAT_C - T_C;
-      const wind_cool_silent = 0.1 + tempDifference * 0.1; // 微风，基础降温+按比例降温
-      const wind_cool_auto = 0.2 + tempDifference * 0.2;   // 轻风
-      
+      const wind_cool_silent = 0.1 + tempDifference * 0.1;
+      const wind_cool_auto = 0.2 + tempDifference * 0.2;
       const AT_silent = baseAT_C - wind_cool_silent;
       const AT_auto = baseAT_C - wind_cool_auto;
-      
       const s = judge(AT_silent, RH, Td_C, VPD);
       const a = judge(AT_auto, RH, Td_C, VPD);
-
       document.getElementById('resultSilent').innerText = `静音: ${AT_silent.toFixed(1)}℃`;
       document.getElementById('comfortSilent').innerText = s.text; document.getElementById('comfortSilent').style.color = s.color;
       document.getElementById('sleepSilent').innerText = s.sleep;
-
       document.getElementById('resultAuto').innerText = `自动: ${AT_auto.toFixed(1)}℃`;
       document.getElementById('comfortAuto').innerText = a.text; document.getElementById('comfortAuto').style.color = a.color;
       document.getElementById('sleepAuto').innerText = a.sleep;
     }
-
     document.addEventListener('DOMContentLoaded', calcAT);
   </script>
 </body>
